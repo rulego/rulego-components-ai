@@ -475,6 +475,50 @@ func TestAgentNodePresetImages(t *testing.T) {
 	}
 }
 
+// 配置 images 支持 ${} 变量:渲染为空的条目丢弃。
+func TestAgentNodePresetImagesTemplate(t *testing.T) {
+	srv := &sseLLM{}
+	httpSrv := httptest.NewServer(http.HandlerFunc(srv.handler))
+	defer httpSrv.Close()
+	srv.scripts = [][]string{
+		{contentFrame("图里有猫"), doneFrame("stop")},
+	}
+
+	def := fmt.Sprintf(`{
+		"ruleChain": {"id": "t_agent_lite_img", "name": "t", "root": true},
+		"metadata": {
+			"nodes": [
+				{"id": "n1", "type": %q, "name": "agent", "configuration": {
+					"url": %q, "key": "test-key", "model": "test-model",
+					"images": ["${global.img_base}/cat.png", "${global.missing}"]
+				}},
+				{"id": "n2", "type": "end", "name": "end", "configuration": {}}
+			],
+			"connections": [{"fromId": "n1", "toId": "n2", "type": "Success"}]
+		}
+	}`, NodeType, httpSrv.URL)
+	rc := rulego.NewConfig()
+	rc.Properties = types.Properties{"img_base": "https://e.com"}
+	pool := rulego.NewRuleGo()
+	eng, err := pool.New("t_agent_lite_img", []byte(def), types.WithConfig(rc))
+	if err != nil {
+		t.Fatalf("部署链: %v", err)
+	}
+	t.Cleanup(func() { eng.Stop(context.Background()) })
+
+	runStreamMsg(t, eng, `{"messages":[{"role":"user","content":"这是什么"}]}`)
+
+	srv.mu.Lock()
+	first := srv.requests[0]
+	srv.mu.Unlock()
+	if !strings.Contains(first, "https://e.com/cat.png") {
+		t.Errorf("images 模板未按全局变量渲染: %s", first)
+	}
+	if strings.Count(first, `"type":"image_url"`) != 1 {
+		t.Errorf("渲染为空的 images 条目应丢弃: %s", first)
+	}
+}
+
 // 入参 content 数组(带内多模态)应原样到达服务端。
 func TestAgentNodeInlineImageParts(t *testing.T) {
 	srv := &sseLLM{}

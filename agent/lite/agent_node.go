@@ -114,6 +114,7 @@ type AgentLiteNode struct {
 	modelTpl      el.Template
 	skillsDirTpl  el.Template
 	promptTpl     el.Template
+	imageTpls     []el.Template // 预置图片模板（支持 ${} 变量）
 	failoverTpls  []failoverTpl
 	router        *chatRouter
 	skills        []skillEntry
@@ -184,6 +185,21 @@ func (n *AgentLiteNode) Init(rc types.Config, cfg types.Configuration) error {
 		{n.config.SkillsDir, &n.skillsDirTpl},
 	}); err != nil {
 		return err
+	}
+
+	// 预置图片逐条建模板，OnMsg 时按消息环境渲染
+	if len(n.config.Images) > 0 {
+		n.imageTpls = make([]el.Template, 0, len(n.config.Images))
+		for _, img := range n.config.Images {
+			if img == "" {
+				continue
+			}
+			tpl, err := el.NewTemplate(img)
+			if err != nil {
+				return fmt.Errorf("%s: image template %q: %w", NodeType, img, err)
+			}
+			n.imageTpls = append(n.imageTpls, tpl)
+		}
 	}
 
 	// 工具图片门控与 eino 版同口径：显式配置优先，缺省按能力注册表；
@@ -470,7 +486,13 @@ func (n *AgentLiteNode) OnMsg(ctx types.RuleContext, msg types.RuleMsg) {
 		messages = append(messages, Message{Role: "system", Content: systemPrompt})
 	}
 	messages = append(messages, req.Messages...)
-	messages = applyPresetImages(messages, resolveImageRefs(n.config.Images))
+	presetImages := make([]string, 0, len(n.imageTpls))
+	for _, t := range n.imageTpls {
+		if v := t.ExecuteAsString(env); v != "" {
+			presetImages = append(presetImages, v)
+		}
+	}
+	messages = applyPresetImages(messages, resolveImageRefs(presetImages))
 
 	n.loop(ctx, msg, runCtx, eps, model, tools, messages, stream, doomloop.NewDoomLoopDetector(), sessionExtra)
 }

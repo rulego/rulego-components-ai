@@ -41,32 +41,32 @@ type ChatMessageTemplate struct {
 
 // ConvertRuleMsgToAgentInput 将 RuleMsg 转换为 Eino AgentInput，支持系统提示词模板和预设消息模板
 // presetMessages: 预设消息模板列表，用于定时任务等场景，当 RuleMsg 中没有消息时使用
-// modelName: 模型名称，用于自动检测是否支持视觉能力。如果不支持视觉能力，图片会被忽略
+// presetImageTmpls: 预置图片模板列表（节点 images 配置），渲染后追加到末条 user 消息
+// modelName: 模型名称，仅用于日志
 // agentID: 智能体 ID，用于隔离存储图片等资源。如果为空，将尝试从消息元数据中提取
 // logger: 日志器，用于输出调试信息
-func ConvertRuleMsgToAgentInput(ctx types.RuleContext, msg types.RuleMsg, systemPromptTemplate el.Template, hasVar bool, systemPromptRaw string, presetMessages []ChatMessageTemplate, modelName string, agentID string, logger types.Logger) (*adk.AgentInput, error) {
+func ConvertRuleMsgToAgentInput(ctx types.RuleContext, msg types.RuleMsg, systemPromptTemplate el.Template, hasVar bool, systemPromptRaw string, presetMessages []ChatMessageTemplate, presetImageTmpls []el.Template, modelName string, agentID string, logger types.Logger) (*adk.AgentInput, error) {
 	input := &adk.AgentInput{
 		Messages: make([]*schema.Message, 0),
 	}
-
-	// 检测模型是否支持视觉能力
-	supportsVision := config.SupportsVision(modelName)
 
 	data := msg.GetData()
 	env := base.NodeUtils.GetEvnAndMetadata(ctx, msg)
 
 	if logger != nil {
-		logger.Debugf("[ConvertRuleMsgToAgentInput] modelName=%s, supportsVision=%v, dataType=%s", modelName, supportsVision, msg.DataType)
+		logger.Debugf("[ConvertRuleMsgToAgentInput] modelName=%s, dataType=%s", modelName, msg.DataType)
 	}
 
 	if msg.DataType == types.JSON {
-		parseChatMessages(data, supportsVision, agentID, input, logger)
+		parseChatMessages(data, agentID, input, logger)
 	}
 
 	// 如果没有解析到消息，检查是否有预设消息模板
 	if len(input.Messages) == 0 {
 		appendPresetOrRawMessages(input, data, presetMessages, env)
 	}
+
+	appendPresetImages(input, renderTemplates(presetImageTmpls, env), logger)
 
 	// 添加系统提示词（System Prompt），支持动态模板变量解析
 	if systemPromptRaw != "" {
@@ -76,8 +76,22 @@ func ConvertRuleMsgToAgentInput(ctx types.RuleContext, msg types.RuleMsg, system
 	return input, nil
 }
 
+// renderTemplates 渲染模板列表，丢弃空结果（模板仅含一个缺失变量时渲染为空）
+func renderTemplates(tmpls []el.Template, env map[string]any) []string {
+	var out []string
+	for _, t := range tmpls {
+		if t == nil {
+			continue
+		}
+		if v := t.ExecuteAsString(env); v != "" {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
 // parseChatMessages 解析对话消息并添加到 AgentInput
-func parseChatMessages(data string, supportsVision bool, agentID string, input *adk.AgentInput, logger types.Logger) {
+func parseChatMessages(data string, agentID string, input *adk.AgentInput, logger types.Logger) {
 	var chatRequest config.MultiTurnChatRequest
 	if err := json.Unmarshal([]byte(data), &chatRequest); err != nil {
 		if logger != nil {
@@ -92,12 +106,12 @@ func parseChatMessages(data string, supportsVision bool, agentID string, input *
 	}
 
 	for _, m := range chatRequest.Messages {
-		processSingleMessage(m, supportsVision, agentID, input, logger)
+		processSingleMessage(m, agentID, input, logger)
 	}
 }
 
 // processSingleMessage 处理单条消息并添加到 AgentInput
-func processSingleMessage(m config.ChatMessage, supportsVision bool, agentID string, input *adk.AgentInput, logger types.Logger) {
+func processSingleMessage(m config.ChatMessage, agentID string, input *adk.AgentInput, logger types.Logger) {
 	allImages := m.GetAllImages()
 
 	if logger != nil {
@@ -122,24 +136,47 @@ func processSingleMessage(m config.ChatMessage, supportsVision bool, agentID str
 		return
 	}
 
-	// 处理包含图片的消息
+	// 图片不按能力注册表降级：注册表按模型名子串判定，误判时静默剥图，模型只能答
+	// "没图"且无从排查；模型确实不支持时由供应商报错更直观
 	finalContent, extra := processImages(allImages, content, agentID, logger)
+	if logger != nil {
+		logger.Debugf("[ConvertRuleMsgToAgentInput] using multimodal format")
+	}
 
-	if !supportsVision {
-		if sm := buildSchemaMessage(m, finalContent, extra, nil); sm != nil {
-			input.Messages = append(input.Messages, sm)
+	multiContent := buildVisionMultiContent(allImages, finalContent, logger)
+
+	if sm := buildSchemaMessage(m, "", extra, multiContent); sm != nil {
+		input.Messages = append(input.Messages, sm)
+	}
+}
+
+// appendPresetImages 把预置图片追加到末条 user 消息，没有 user 消息时忽略。
+// 预置图片不落盘也不进 Extra，只作为多模态 part 送模型。
+func appendPresetImages(input *adk.AgentInput, images []string, logger types.Logger) {
+	if len(images) == 0 {
+		return
+	}
+	for i := len(input.Messages) - 1; i >= 0; i-- {
+		m := input.Messages[i]
+		if m.Role != schema.User {
+			continue
 		}
-	} else {
-		// 模型支持视觉能力，使用多模态格式
+		imageParts := buildImageParts(images, logger)
+		if len(imageParts) == 0 {
+			return
+		}
+		if len(m.UserInputMultiContent) == 0 && m.Content != "" {
+			m.UserInputMultiContent = append(m.UserInputMultiContent, schema.MessageInputPart{
+				Type: schema.ChatMessagePartTypeText,
+				Text: m.Content,
+			})
+			m.Content = ""
+		}
+		m.UserInputMultiContent = append(m.UserInputMultiContent, imageParts...)
 		if logger != nil {
-			logger.Debugf("[ConvertRuleMsgToAgentInput] using multimodal format (vision supported)")
+			logger.Debugf("[ConvertRuleMsgToAgentInput] appended %d preset image(s) to last user message", len(imageParts))
 		}
-
-		multiContent := buildVisionMultiContent(allImages, finalContent, logger)
-
-		if sm := buildSchemaMessage(m, "", extra, multiContent); sm != nil {
-			input.Messages = append(input.Messages, sm)
-		}
+		return
 	}
 }
 
@@ -262,11 +299,10 @@ func processImages(allImages []string, content string, agentID string, logger ty
 	return finalContent, extra
 }
 
-// buildVisionMultiContent 构建支持视觉模型的多模态内容
-func buildVisionMultiContent(allImages []string, finalContent string, logger types.Logger) []schema.MessageInputPart {
-	multiContent := make([]schema.MessageInputPart, 0, len(allImages)+1)
+// buildImageParts 把图片列表转为多模态 content parts（base64/本地文件转 base64，URL 透传）
+func buildImageParts(allImages []string, logger types.Logger) []schema.MessageInputPart {
+	parts := make([]schema.MessageInputPart, 0, len(allImages))
 
-	// 添加图片
 	for _, img := range allImages {
 		if isBase64Image(img) {
 			// Base64 格式图片
@@ -275,7 +311,7 @@ func buildVisionMultiContent(allImages []string, finalContent string, logger typ
 				if logger != nil {
 					logger.Debugf("[ConvertRuleMsgToAgentInput] adding base64 image: mimeType=%s, dataLen=%d", mimeType, len(base64Data))
 				}
-				multiContent = append(multiContent, createBase64ImagePart(mimeType, base64Data))
+				parts = append(parts, createBase64ImagePart(mimeType, base64Data))
 			} else {
 				if logger != nil {
 					logger.Warnf("[ConvertRuleMsgToAgentInput] failed to parse base64 image: mimeType=%s, dataLen=%d", mimeType, len(base64Data))
@@ -297,7 +333,7 @@ func buildVisionMultiContent(allImages []string, finalContent string, logger typ
 				if logger != nil {
 					logger.Debugf("[ConvertRuleMsgToAgentInput] adding local image: path=%s, mimeType=%s", img, mimeType)
 				}
-				multiContent = append(multiContent, createBase64ImagePart(mimeType, base64Data))
+				parts = append(parts, createBase64ImagePart(mimeType, base64Data))
 			}
 		} else {
 			// URL 格式图片：直接传递 URL，由大模型自行读取
@@ -305,7 +341,7 @@ func buildVisionMultiContent(allImages []string, finalContent string, logger typ
 				logger.Debugf("[ConvertRuleMsgToAgentInput] adding URL image: %s", img)
 			}
 			imgURL := img // 创建局部变量以获取安全的指针
-			multiContent = append(multiContent, schema.MessageInputPart{
+			parts = append(parts, schema.MessageInputPart{
 				Type: schema.ChatMessagePartTypeImageURL,
 				Image: &schema.MessageInputImage{
 					MessagePartCommon: schema.MessagePartCommon{
@@ -316,6 +352,13 @@ func buildVisionMultiContent(allImages []string, finalContent string, logger typ
 			})
 		}
 	}
+
+	return parts
+}
+
+// buildVisionMultiContent 构建支持视觉模型的多模态内容
+func buildVisionMultiContent(allImages []string, finalContent string, logger types.Logger) []schema.MessageInputPart {
+	multiContent := buildImageParts(allImages, logger)
 
 	// 添加文本内容（使用包含图片路径的 finalContent）
 	if finalContent != "" {

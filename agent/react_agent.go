@@ -59,6 +59,7 @@ type ReactAgentNode struct {
 	description          string
 	systemPromptTemplate el.Template
 	presetMessagesTmpls  []ChatMessageTemplate
+	presetImageTmpls     []el.Template // 预置图片模板（节点 images 配置）
 	hasVar               bool
 	aspectExecutor       *AgentAspectExecutor
 	logger               types.Logger
@@ -232,6 +233,17 @@ func (x *ReactAgentNode) initTemplates() error {
 			})
 		}
 	}
+
+	for _, img := range x.Config.Images {
+		if img == "" {
+			continue
+		}
+		tmpl, err := el.NewTemplate(img)
+		if err != nil {
+			return fmt.Errorf("failed to create image template: %v", err)
+		}
+		x.presetImageTmpls = append(x.presetImageTmpls, tmpl)
+	}
 	return nil
 }
 
@@ -272,7 +284,7 @@ func (x *ReactAgentNode) createTools(ruleConfig types.Config, chatModel interfac
 // OnMsg 处理消息
 func (x *ReactAgentNode) OnMsg(ctx types.RuleContext, msg types.RuleMsg) {
 	// 1. 转换输入
-	adkInput, err := ConvertRuleMsgToAgentInput(ctx, msg, x.systemPromptTemplate, x.hasVar, x.Config.SystemPrompt, x.presetMessagesTmpls, x.Config.Model, x.id, x.logger)
+	adkInput, err := ConvertRuleMsgToAgentInput(ctx, msg, x.systemPromptTemplate, x.hasVar, x.Config.SystemPrompt, x.presetMessagesTmpls, x.presetImageTmpls, x.Config.Model, x.id, x.logger)
 	if err != nil {
 		ctx.TellFailure(msg, err)
 		return

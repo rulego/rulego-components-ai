@@ -181,7 +181,7 @@ func TestConvertRuleMsgToAgentInput_TextInput(t *testing.T) {
 	meta := types.NewMetadata()
 	msg := types.NewMsg(0, "TEST_MSG", types.TEXT, meta, "Hello, world!")
 
-	input, err := ConvertRuleMsgToAgentInput(ctx, msg, nil, false, "", nil, "gpt-4", "test_agent", nil)
+	input, err := ConvertRuleMsgToAgentInput(ctx, msg, nil, false, "", nil, nil, "gpt-4", "test_agent", nil)
 
 	assert.Nil(t, err)
 	assert.NotNil(t, input)
@@ -196,7 +196,7 @@ func TestConvertRuleMsgToAgentInput_WithSystemPrompt(t *testing.T) {
 	meta := types.NewMetadata()
 	msg := types.NewMsg(0, "TEST_MSG", types.TEXT, meta, "Hello")
 	systemPrompt := "You are a helpful assistant."
-	input, err := ConvertRuleMsgToAgentInput(ctx, msg, nil, false, systemPrompt, nil, "gpt-4", "test_agent", nil)
+	input, err := ConvertRuleMsgToAgentInput(ctx, msg, nil, false, systemPrompt, nil, nil, "gpt-4", "test_agent", nil)
 	assert.Nil(t, err)
 	assert.NotNil(t, input)
 	// 应该有系统消息和用户消息
@@ -221,7 +221,7 @@ func TestConvertRuleMsgToAgentInput_JSONInput(t *testing.T) {
 	}
 	jsonData, _ := json.Marshal(chatRequest)
 	msg := types.NewMsg(0, "TEST_MSG", types.JSON, meta, string(jsonData))
-	input, err := ConvertRuleMsgToAgentInput(ctx, msg, nil, false, "", nil, "gpt-4", "test_agent", nil)
+	input, err := ConvertRuleMsgToAgentInput(ctx, msg, nil, false, "", nil, nil, "gpt-4", "test_agent", nil)
 	assert.Nil(t, err)
 	assert.NotNil(t, input)
 	assert.Equal(t, 3, len(input.Messages))
@@ -258,7 +258,7 @@ func TestParseChatMessages_WithToolCallHistory(t *testing.T) {
 	}`
 
 	input := &adk.AgentInput{Messages: make([]*schema.Message, 0)}
-	parseChatMessages(data, false, "", input, nil)
+	parseChatMessages(data, "", input, nil)
 
 	assert.Equal(t, 2, len(input.Messages))
 	assert.Equal(t, schema.Assistant, input.Messages[0].Role)
@@ -273,74 +273,6 @@ func TestParseChatMessages_WithToolCallHistory(t *testing.T) {
 }
 
 // TestConvertRuleMsgToAgentInput_WithImages_NonVisionModel 测试非视觉模型处理图片
-func TestConvertRuleMsgToAgentInput_WithImages_NonVisionModel(t *testing.T) {
-	t.Skip("Requires full RuleContext implementation with GetEnv method")
-	ctx := &mockRuleContext{}
-	meta := types.NewMetadata()
-	// 创建包含图片 URL 的消息 (OpenAI 格式)
-	chatRequest := config.MultiTurnChatRequest{
-		Messages: []config.ChatMessage{
-			{
-				Role: "user",
-				Content: []interface{}{
-					map[string]interface{}{"type": "text", "text": "Check this image"},
-					map[string]interface{}{
-						"type": "image_url",
-						"image_url": map[string]interface{}{
-							"url": "https://example.com/image.png",
-						},
-					},
-				},
-			},
-		},
-	}
-	jsonData, _ := json.Marshal(chatRequest)
-	msg := types.NewMsg(0, "TEST_MSG", types.JSON, meta, string(jsonData))
-	// 使用不支持视觉的模型
-	input, err := ConvertRuleMsgToAgentInput(ctx, msg, nil, false, "", nil, "text-davinci-003", "test_agent", nil)
-	assert.Nil(t, err)
-	assert.NotNil(t, input)
-	// 图片 URL 应该被添加到文本内容中
-	assert.True(t, len(input.Messages) >= 1)
-	content := input.Messages[len(input.Messages)-1].Content
-	assert.True(t, len(content) > 0, "Content should not be empty")
-}
-
-// TestConvertRuleMsgToAgentInput_WithImages_VisionModel 测试视觉模型处理图片
-func TestConvertRuleMsgToAgentInput_WithImages_VisionModel(t *testing.T) {
-	t.Skip("Requires full RuleContext implementation with GetEnv method")
-	ctx := &mockRuleContext{}
-	meta := types.NewMetadata()
-	// 创建包含 base64 图片的消息 (OpenAI 格式)
-	chatRequest := config.MultiTurnChatRequest{
-		Messages: []config.ChatMessage{
-			{
-				Role: "user",
-				Content: []interface{}{
-					map[string]interface{}{"type": "text", "text": "Check this image"},
-					map[string]interface{}{
-						"type": "image_url",
-						"image_url": map[string]interface{}{
-							"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB",
-						},
-					},
-				},
-			},
-		},
-	}
-	jsonData, _ := json.Marshal(chatRequest)
-	msg := types.NewMsg(0, "TEST_MSG", types.JSON, meta, string(jsonData))
-	// 使用支持视觉的模型
-	input, err := ConvertRuleMsgToAgentInput(ctx, msg, nil, false, "", nil, "gpt-4-vision-preview", "test_agent", nil)
-	assert.Nil(t, err)
-	assert.NotNil(t, input)
-	// 应该使用多模态格式
-	assert.True(t, len(input.Messages) >= 1)
-	lastMsg := input.Messages[len(input.Messages)-1]
-	assert.True(t, lastMsg.Role == schema.User, "Last message should be from user")
-}
-
-// TestConvertRuleMsgToAgentInput_EmptyMessages 测试空消息情况
 func TestConvertRuleMsgToAgentInput_EmptyMessages(t *testing.T) {
 	t.Skip("Requires full RuleContext implementation with GetEnv method")
 	ctx := &mockRuleContext{}
@@ -351,7 +283,7 @@ func TestConvertRuleMsgToAgentInput_EmptyMessages(t *testing.T) {
 	}
 	jsonData, _ := json.Marshal(chatRequest)
 	msg := types.NewMsg(0, "TEST_MSG", types.JSON, meta, string(jsonData))
-	input, err := ConvertRuleMsgToAgentInput(ctx, msg, nil, false, "", nil, "gpt-4", "test_agent", nil)
+	input, err := ConvertRuleMsgToAgentInput(ctx, msg, nil, false, "", nil, nil, "gpt-4", "test_agent", nil)
 	assert.Nil(t, err)
 	assert.NotNil(t, input)
 	// 空消息数组应该使用原始数据作为用户消息
@@ -365,7 +297,7 @@ func TestConvertRuleMsgToAgentInput_InvalidJSON(t *testing.T) {
 	ctx := &mockRuleContext{}
 	meta := types.NewMetadata()
 	msg := types.NewMsg(0, "TEST_MSG", types.JSON, meta, "not valid json")
-	input, err := ConvertRuleMsgToAgentInput(ctx, msg, nil, false, "", nil, "gpt-4", "test_agent", nil)
+	input, err := ConvertRuleMsgToAgentInput(ctx, msg, nil, false, "", nil, nil, "gpt-4", "test_agent", nil)
 	assert.Nil(t, err)
 	assert.NotNil(t, input)
 	// 无效 JSON 应该被当作普通文本处理
@@ -388,7 +320,7 @@ func TestConvertRuleMsgToAgentInput_ExistingSystemMessage(t *testing.T) {
 	jsonData, _ := json.Marshal(chatRequest)
 	msg := types.NewMsg(0, "TEST_MSG", types.JSON, meta, string(jsonData))
 	// 提供新的系统提示词，但不应该覆盖已有的
-	input, err := ConvertRuleMsgToAgentInput(ctx, msg, nil, false, "New system prompt", nil, "gpt-4", "test_agent", nil)
+	input, err := ConvertRuleMsgToAgentInput(ctx, msg, nil, false, "New system prompt", nil, nil, "gpt-4", "test_agent", nil)
 	assert.Nil(t, err)
 	assert.NotNil(t, input)
 	// 应该保留原有的系统消息
@@ -437,7 +369,7 @@ func BenchmarkConvertRuleMsgToAgentInput(b *testing.B) {
 	msg := types.NewMsg(0, "TEST_MSG", types.TEXT, meta, "Hello, world!")
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		_, _ = ConvertRuleMsgToAgentInput(ctx, msg, nil, false, "", nil, "gpt-4", "test_agent", nil)
+		_, _ = ConvertRuleMsgToAgentInput(ctx, msg, nil, false, "", nil, nil, "gpt-4", "test_agent", nil)
 	}
 }
 
