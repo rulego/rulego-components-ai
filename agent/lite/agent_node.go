@@ -83,9 +83,6 @@ type AgentLiteConfig struct {
 	// Skills 技能名允许列表:空/缺省=skillsDir 下全部启用技能;非空=只载入列表内
 	// 技能(未勾选的不进 system prompt,skill 工具也读不到)。与 Tools 同语义。
 	Skills []string `json:"skills,omitempty"`
-	// VisionModel 覆盖能力注册表的视觉判定,与 eino 版同口径: nil=按 capabilities
-	// 自动判定; true=强制把工具返回的图片附进对话; false=强制不附(文本只留占位符)。
-	VisionModel *bool `json:"visionModel,omitempty"`
 	// Failover 备用模型端点:主端点重试耗尽后按序切换,每端点独立熔断冷却;
 	// 端点 model 为空时沿用主 model。eino 版端点的 params 覆盖不承接。
 	Failover []FailoverEndpoint `json:"failover,omitempty"`
@@ -125,7 +122,6 @@ type AgentLiteNode struct {
 	maxStep       int
 	maxToolOut    int
 	tracker       *token.TokenTracker
-	toolImageModel bool // 主模型多模态：工具图片才附进对话
 }
 
 func (n *AgentLiteNode) New() types.Node { return &AgentLiteNode{} }
@@ -135,14 +131,6 @@ func (n *AgentLiteNode) Destroy() {
 	for _, r := range n.remotes {
 		r.Close()
 	}
-}
-
-// visionEnabled 工具图片门控：显式配置优先，缺省按能力注册表。
-func visionEnabled(override *bool, model string) bool {
-	if override != nil {
-		return *override
-	}
-	return config.SupportsVision(model)
 }
 
 func (n *AgentLiteNode) Init(rc types.Config, cfg types.Configuration) error {
@@ -172,6 +160,8 @@ func (n *AgentLiteNode) Init(rc types.Config, cfg types.Configuration) error {
 	}
 	n.tracker = token.NewTokenTracker()
 	n.router = newChatRouter(breakerCooldown(n.config.CircuitCooldownSec))
+	// 工具图片被拒后的降级/登记经路由器打日志;logger 初始化期赋值,请求期只读。
+	n.router.logger = rc.Logger
 
 	// ${global.*} 解析:env 即引擎 Properties(initRuleConfig 从配置 Global 注入)。
 	env := map[string]any{}
@@ -202,13 +192,6 @@ func (n *AgentLiteNode) Init(rc types.Config, cfg types.Configuration) error {
 		}
 	}
 
-	// 工具图片门控与 eino 版同口径：显式配置优先，缺省按能力注册表；
-	// 模型名含 ${global.*} 时用解析后的值判定。
-	visionModel := n.config.Model
-	if n.modelTpl != nil {
-		visionModel = n.modelTpl.ExecuteAsString(env)
-	}
-	n.toolImageModel = visionEnabled(n.config.VisionModel, visionModel)
 	for _, f := range n.config.Failover {
 		var ft failoverTpl
 		if err := parseTpl([]tplPair{
@@ -745,15 +728,16 @@ func (n *AgentLiteNode) execTools(ctx types.RuleContext, msg types.RuleMsg,
 	for _, call := range calls {
 		result, images := n.callTool(ctx, msg, call, stream, detector)
 		messages = append(messages, Message{Role: "tool", ToolCallID: call.ID, Content: result})
-		// 图片以 user 消息 parts 送给模型(OpenAI/GLM 口径 image_url 只在 user 角色)。
-		// 主模型非多模态时不附图,模型只看文本里的 [图片: mime] 占位,避免 image_url 打到纯文本模型报 400。
-		if len(images) > 0 && n.toolImageModel {
+		// 图片以 user 消息 parts 送给模型(OpenAI/GLM 口径 image_url 只在 user 角色),
+		// 无条件先构造;是否真的发给模型由路由器按端点模型决定——被拒时端点内
+		// 去图降级并登记,模型只看文本里的 [图片: mime] 占位仍知道结果带图。
+		if len(images) > 0 {
 			parts := make([]ContentPart, 0, len(images)+1)
 			parts = append(parts, TextPart("上一条工具结果附带了图片,请直接查看图片并结合图片内容回答"))
 			for _, img := range images {
 				parts = append(parts, ImagePart(img))
 			}
-			messages = append(messages, Message{Role: "user", ContentParts: parts})
+			messages = append(messages, Message{Role: "user", ContentParts: parts, ToolImages: true})
 		}
 	}
 	return messages

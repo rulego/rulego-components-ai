@@ -29,6 +29,10 @@ type Message struct {
 	ContentParts []ContentPart `json:"-"`
 	ToolCalls    []ToolCall    `json:"tool_calls,omitempty"`
 	ToolCallID   string        `json:"tool_call_id,omitempty"`
+	// ToolImages 标记本条消息是工具图片消息(见 execTools),只在单次请求内有
+	// 意义:路由器按它整条摘除做去图降级,不序列化——MarshalJSON/UnmarshalJSON
+	// 走别名结构体,该字段天然不出入请求体。
+	ToolImages bool `json:"-"`
 }
 
 // MarshalJSON ContentParts 非空时 content 输出 parts 数组,否则输出字符串。
